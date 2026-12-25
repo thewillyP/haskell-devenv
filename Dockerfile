@@ -1,4 +1,4 @@
-FROM debian:bookworm-slim AS base
+FROM debian:trixie-slim AS base
 
 RUN apt-get update && apt-get install -y --no-install-recommends locales-all && \
     rm -rf /var/lib/apt/lists/*
@@ -7,19 +7,9 @@ ENV LANG=en_US.UTF-8
 ENV LC_ALL=en_US.UTF-8
 
 
-ENV DEBIAN_FRONTEND=noninteractive \
-    LLVM_VERSION=15
+ENV DEBIAN_FRONTEND=noninteractive
 
-RUN VERSION_CODENAME=$(grep VERSION_CODENAME /etc/os-release | cut -d'=' -f2) && \
-  apt-get update && \
-  apt-get install -y --no-install-recommends \
-      software-properties-common \
-      wget && \
-  # LLVM repository needs to be added twice for it to work (unknown issue)
-  add-apt-repository -y -s -n "deb http://apt.llvm.org/${VERSION_CODENAME}/ llvm-toolchain-${VERSION_CODENAME}-${LLVM_VERSION} main" && \
-  add-apt-repository -y -s -n "deb http://apt.llvm.org/${VERSION_CODENAME}/ llvm-toolchain-${VERSION_CODENAME}-${LLVM_VERSION} main" && \
-  wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc && \
-  apt-get update && \
+RUN apt-get update && \
   apt-get install -y --no-install-recommends \
       # Base utilities and dev tools
       apt-utils \
@@ -27,6 +17,7 @@ RUN VERSION_CODENAME=$(grep VERSION_CODENAME /etc/os-release | cut -d'=' -f2) &&
       build-essential \
       ca-certificates \
       curl \
+      wget \
       git \
       gnupg \
       pinentry-curses \
@@ -50,11 +41,13 @@ RUN VERSION_CODENAME=$(grep VERSION_CODENAME /etc/os-release | cut -d'=' -f2) &&
       dpkg-dev \
       sqlite3 \
       libpq-dev \
-      # LLVM components
-      clang-$LLVM_VERSION \
-      lldb-$LLVM_VERSION \
-      lld-$LLVM_VERSION \
-      clangd-$LLVM_VERSION \
+      # LLVM for GHC's -fllvm. GHC 9.12 takes versions 13 to 19.
+      llvm \
+      # Tools for C
+      clang \
+      lldb \
+      lld \
+      clangd \
       # Haskell and system-level deps
       libffi-dev \
       libgmp-dev \
@@ -66,9 +59,7 @@ RUN VERSION_CODENAME=$(grep VERSION_CODENAME /etc/os-release | cut -d'=' -f2) &&
       libgmp10 \
       libicu-dev \
       libncurses-dev \
-      libncurses5 \
       libnuma1 \
-      libtinfo5 \
       pkg-config \
       # GUI & VNC
       xfce4 \
@@ -94,37 +85,20 @@ RUN VERSION_CODENAME=$(grep VERSION_CODENAME /etc/os-release | cut -d'=' -f2) &&
   rm -rf /var/lib/apt/lists/*
 
 RUN gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys A6310ACC4672475C && \
-    curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip" && \
-    curl -o awscliv2.sig https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip.sig && \
+    curl "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip" -o "awscliv2.zip" && \
+    curl "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip.sig" -o awscliv2.sig && \
     gpg --verify awscliv2.sig awscliv2.zip && \
     unzip awscliv2.zip && \
     ./aws/install && \
     rm -rf awscliv2.zip awscliv2.sig aws
 
-RUN curl -fsSL "https://github.com/99designs/aws-vault/releases/download/v7.2.0/aws-vault-linux-amd64" -o /usr/local/bin/aws-vault \
+RUN curl -fsSL "https://github.com/99designs/aws-vault/releases/download/v7.2.0/aws-vault-linux-$(dpkg --print-architecture)" -o /usr/local/bin/aws-vault \
     && chmod +x /usr/local/bin/aws-vault
 
-FROM base AS sdl2
-
-# Install SDL2
-RUN mkdir -p /usr/local/src && cd /usr/local/src && \
-    wget https://www.libsdl.org/release/SDL2-2.30.8.tar.gz && \
-    tar -xvzf SDL2-2.30.8.tar.gz && \
-    cd SDL2-2.30.8 && \
-    mkdir build && cd build && \
-    cmake .. && \
-    make -j$(nproc) && \
-    make install && \
-    cd / && rm -rf /usr/local/src/SDL2-2.30.8* && \
-    apt-get clean && rm -rf /var/lib/apt/lists/*
-
-
-FROM sdl2 AS setup 
+FROM base AS setup 
 
 SHELL ["/bin/bash", "-c"]
-RUN mkdir /var/run/sshd
-COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN mkdir -p /run/sshd
 
 FROM setup AS tooling
 
@@ -136,36 +110,47 @@ ENV BOOTSTRAP_HASKELL_NONINTERACTIVE=yes \
 # Install GHCup to /opt/ghcup
 RUN curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | sh
 
-# Set PATH to include GHCup and Cabal binaries
-ENV PATH="/opt/.ghcup/bin:/opt/.cabal/bin:$PATH"
+# Set PATH to include GHCup binaries
+ENV PATH="/opt/.ghcup/bin:$PATH"
 
 # Install GHC, Cabal, Stack, and HLS
-ARG GHC_VERSION="9.8.4"
+ARG GHC_VERSION="9.12.4"
 RUN ghcup install ghc "${GHC_VERSION}" --set
 RUN ghcup install cabal recommended --set
 RUN ghcup install stack recommended --set
 RUN ghcup install hls recommended --set
-RUN cabal update
 
-RUN ln -s /opt/.ghcup/bin/* /usr/local/bin/ && \
-    ln -s /opt/.cabal/bin/* /usr/local/bin/
+RUN ln -s /opt/.ghcup/bin/* /usr/local/bin/
 
 FROM tooling AS packages
 
-# Set global defaults for stack.
-RUN stack config set install-ghc false --global && \
-    stack config set system-ghc true --global  
+# Set defaults for stack for every user.
+RUN mkdir -p /etc/stack && \
+    printf 'install-ghc: false\nsystem-ghc: true\n' > /etc/stack/config.yaml
 
-# Install Haskell packages with Stack
-RUN stack install --resolver lts-23.21 \
+# Install Haskell packages with Stack, outside the home folder: a home folder that is kept would hide newer ones.
+# haskell-debug-adapter does not compile with the newer hie-bios of this Stackage set.
+RUN stack --stack-root /opt/stack install --local-bin-path /usr/local/bin --resolver lts-25.2 --compiler ghc-${GHC_VERSION} \
     haskell-dap \
     ghci-dap \
     haskell-debug-adapter \
+    hie-bios-0.18.0 \
     hlint \
     apply-refact \
     stylish-haskell \
-    hoogle \
-    ormolu
+    ormolu && \
+  rm -rf /opt/stack/pantry
 
+# Stackage has no hoogle for this GHC, so it comes from Hackage.
+RUN cabal update && \
+  cabal --store-dir=/opt/cabal install hoogle --installdir=/usr/local/bin --install-method=copy && \
+  rm -rf ~/.cache/cabal
 
-COPY --chmod=755 entrypoint.sh /entrypoint.sh
+COPY --chmod=755 devserver /usr/local/bin/devserver
+
+LABEL org.opencontainers.image.source=https://github.com/thewillyP/haskell-devenv \
+    org.opencontainers.image.url=https://github.com/thewillyP/haskell-devenv \
+    org.opencontainers.image.title=haskell-devenv \
+    org.opencontainers.image.description="Haskell development environment with a desktop for Docker and Singularity"
+
+CMD ["bash"]

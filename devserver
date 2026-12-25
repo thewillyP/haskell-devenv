@@ -1,0 +1,30 @@
+#!/bin/bash
+# Starts a desktop and an SSH server on port 2003, or on SSH_PORT if it is set.
+set -euo pipefail
+
+mkdir -p ~/hostkeys
+[ -f ~/hostkeys/ssh_host_ed25519_key ] || ssh-keygen -q -N "" -t ed25519 -f ~/hostkeys/ssh_host_ed25519_key
+
+# The desktop has no port. Its socket /tmp/desktop and its key ~/.Xauthority are open to this user only.
+# The password is not a secret: Screen Sharing on macOS wants to be asked for one.
+rm -f ~/.Xauthority* /tmp/desktop
+vncpasswd -f <<< haskell > /tmp/password
+key=$(mcookie)
+xauth -q source - <<< "add :0 . $key"
+coproc Xtigervnc -displayfd 1 -auth ~/.Xauthority -geometry 1920x1080 \
+    -SecurityTypes VncAuth -PasswordFile /tmp/password -rfbport -1 -rfbunixpath /tmp/desktop -rfbunixmode 0600
+read -r number <&"${COPROC[0]}"
+xauth -q source - <<< "add :$number . $key"
+DISPLAY=:$number startxfce4 &> /tmp/xfce.log &
+
+variables="DISPLAY=:$number LC_ALL=en_US.UTF-8"
+
+# Only under Singularity: --fakeroot maps a single user, and --nv puts the GPU driver in /.singularity.d/libs.
+if [ -d /.singularity.d ]; then
+    sed -i 's/^sshd:x:[0-9]*:[0-9]*:/sshd:x:0:0:/' /etc/passwd || true
+    sed -i '/^tty:/d' /etc/group || true
+    variables+=" LD_LIBRARY_PATH=/.singularity.d/libs TAR_OPTIONS=--no-same-owner"
+fi
+
+exec /usr/sbin/sshd -D -e -p "${SSH_PORT:-2003}" -h ~/hostkeys/ssh_host_ed25519_key \
+    -o GatewayPorts=yes -o UsePAM=no -o "SetEnv=$variables"
