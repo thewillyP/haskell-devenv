@@ -31,7 +31,7 @@
 				"git.pruneOnFetch": true,
 				"git.autofetchPeriod": 3600,
 				"githubPullRequests.ignoredPullRequestBranches": [
-					"main"
+					"master"
 				]
 			}
 		}
